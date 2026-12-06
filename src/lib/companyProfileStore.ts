@@ -19,10 +19,46 @@ export function isMissingRelationError(error: unknown): boolean {
   );
 }
 
-export function companyProfileFromUser(user: User | null | undefined): CompanyProfile | null {
+const BANK_DETAIL_KEYS = [
+  "bank_name",
+  "bank_sort_code",
+  "bank_account_name",
+  "bank_account_number",
+] as const;
+
+type BankDetailKey = (typeof BANK_DETAIL_KEYS)[number];
+
+function readCompanyProfileMeta(user: User | null | undefined): CompanyProfile | null {
   const raw = user?.user_metadata?.[COMPANY_PROFILE_META_KEY];
   if (!raw || typeof raw !== "object") return null;
   return raw as CompanyProfile;
+}
+
+function hasBankDetails(row: Pick<CompanyProfile, BankDetailKey>): boolean {
+  return BANK_DETAIL_KEYS.some((key) => {
+    const value = row[key];
+    return typeof value === "string" && value.trim() !== "";
+  });
+}
+
+/** Drop bank fields so they are not stored on the sign-in profile or copied into the JWT. */
+function withoutBankDetails(row: CompanyProfile): Omit<CompanyProfile, BankDetailKey> {
+  const copy: Partial<CompanyProfile> = { ...row };
+  for (const key of BANK_DETAIL_KEYS) delete copy[key];
+  return copy as Omit<CompanyProfile, BankDetailKey>;
+}
+
+/** Company profile from auth metadata, with bank fields removed. */
+export function companyProfileFromUser(user: User | null | undefined): CompanyProfile | null {
+  const raw = readCompanyProfileMeta(user);
+  if (!raw) return null;
+  return {
+    ...raw,
+    bank_name: null,
+    bank_sort_code: null,
+    bank_account_name: null,
+    bank_account_number: null,
+  };
 }
 
 export function defaultCompanyProfile(
@@ -65,8 +101,35 @@ export function defaultCompanyProfile(
 export async function saveCompanyProfileMeta(row: CompanyProfile): Promise<void> {
   const sb = getSupabase();
   if (!sb) throw new Error("Supabase client is not configured.");
+  const blockedBankDetails = hasBankDetails(row);
   const { error } = await sb.auth.updateUser({
-    data: { [COMPANY_PROFILE_META_KEY]: row },
+    data: { [COMPANY_PROFILE_META_KEY]: withoutBankDetails(row) },
   });
   if (error) throw new Error(error.message);
+  if (blockedBankDetails) {
+    throw new Error(
+      "Bank details were not stored on the sign-in profile. Save them on the company record.",
+    );
+  }
+}
+
+/**
+ * Stop carrying bank details on the sign-in profile.
+ * When `persistToCompanyRecord` stores the row, those details stay on company_profiles.
+ */
+export async function removeBankDetailsFromSignInProfile(
+  user: User,
+  persistToCompanyRecord?: (row: CompanyProfile) => Promise<boolean>,
+): Promise<void> {
+  const raw = readCompanyProfileMeta(user);
+  if (!raw || !hasBankDetails(raw)) return;
+  if (persistToCompanyRecord) {
+    try {
+      await persistToCompanyRecord(raw);
+    } catch {
+      // Still clear the sign-in profile below.
+    }
+  }
+  const stripped = companyProfileFromUser(user);
+  if (stripped) await saveCompanyProfileMeta(stripped);
 }

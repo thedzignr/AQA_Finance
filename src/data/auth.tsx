@@ -10,8 +10,9 @@ import {
 import type { Session } from "@supabase/supabase-js";
 import { getSupabase, isSupabaseConfigured } from "@/lib/supabase";
 
-/** Only these accounts may sign in. Enforced client-side here and server-side
- *  by an allowlist trigger on auth.users (migration 0008). */
+/** Only these accounts may sign in. The client checks before sign-in and
+ *  sign-up. The database enforces the same list when an account is created
+ *  (0008) and when sign-in updates last_sign_in_at (0012). */
 export const ALLOWED_EMAILS = [
   "aqakhtargroup@gmail.com",
   "aqakhtar96@gmail.com",
@@ -20,6 +21,15 @@ export const ALLOWED_EMAILS = [
 export function isEmailAllowed(email: string): boolean {
   return ALLOWED_EMAILS.includes(email.trim().toLowerCase() as (typeof ALLOWED_EMAILS)[number]);
 }
+
+/** Minimum length for a new password. Sign-in still accepts an existing password. */
+export const MIN_PASSWORD_LENGTH = 12;
+
+function passwordMeetsMinimum(password: string): boolean {
+  return password.length >= MIN_PASSWORD_LENGTH;
+}
+
+const DISALLOWED_EMAIL = "This email isn't permitted to sign in to this app.";
 
 interface AuthContextValue {
   /** Whether a Supabase project is configured (URL + anon key present). */
@@ -47,13 +57,27 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!supabase) return;
     let active = true;
+    let signingOutDisallowed = false;
+    const applySession = (next: Session | null) => {
+      if (next?.user.email && !isEmailAllowed(next.user.email)) {
+        setSession(null);
+        if (!signingOutDisallowed) {
+          signingOutDisallowed = true;
+          void supabase.auth.signOut().finally(() => {
+            signingOutDisallowed = false;
+          });
+        }
+        return;
+      }
+      setSession(next);
+    };
     supabase.auth.getSession().then(({ data }) => {
       if (!active) return;
-      setSession(data.session);
+      applySession(data.session);
       setLoading(false);
     });
     const { data: sub } = supabase.auth.onAuthStateChange((_event, s) => {
-      setSession(s);
+      applySession(s);
     });
     return () => {
       active = false;
@@ -63,9 +87,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const signIn = useCallback<AuthContextValue["signIn"]>(
     async (email, password) => {
+      const clean = email.trim().toLowerCase();
+      if (!isEmailAllowed(clean)) return { error: DISALLOWED_EMAIL };
       if (!supabase) return { error: "Supabase is not configured." };
       const { error } = await supabase.auth.signInWithPassword({
-        email: email.trim().toLowerCase(),
+        email: clean,
         password,
       });
       return { error: error?.message ?? null };
@@ -76,8 +102,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const signUp = useCallback<AuthContextValue["signUp"]>(
     async (email, password) => {
       const clean = email.trim().toLowerCase();
-      if (!isEmailAllowed(clean)) {
-        return { error: "This email isn't permitted to sign in to this app." };
+      if (!isEmailAllowed(clean)) return { error: DISALLOWED_EMAIL };
+      if (!passwordMeetsMinimum(password)) {
+        return { error: `Password must be at least ${MIN_PASSWORD_LENGTH} characters.` };
       }
       if (!supabase) return { error: "Supabase is not configured." };
       const { error } = await supabase.auth.signUp({ email: clean, password });

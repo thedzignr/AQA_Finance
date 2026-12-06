@@ -4,6 +4,7 @@ import {
   companyProfileFromUser,
   defaultCompanyProfile,
   isMissingRelationError,
+  removeBankDetailsFromSignInProfile,
   saveCompanyProfileMeta,
 } from "./companyProfileStore";
 import type { OperatingCost, WorkStream } from "@/types/domain";
@@ -130,6 +131,18 @@ export async function ensureOnboarded(
   }
 
   const { data: authData } = await sb.auth.getUser();
+  if (authData.user) {
+    await removeBankDetailsFromSignInProfile(authData.user, async (row) => {
+      const { data: existing, error } = await sb
+        .from("company_profiles")
+        .select("id")
+        .eq("user_id", userId)
+        .maybeSingle();
+      if (error || existing) return false;
+      const { error: insertError } = await sb.from("company_profiles").insert(row as never);
+      return !insertError;
+    });
+  }
   const { data: company, error: companyError } = await sb
     .from("company_profiles")
     .select("id, legal_name, trading_name, company_number")

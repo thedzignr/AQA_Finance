@@ -121,7 +121,10 @@ Resend's send API.
    Receiving can use the Resend-managed `*.resend.app` address so you do **not**
    point MX at an existing mailbox domain.
 2. Create a Resend webhook for `email.received` → `https://<prod>/api/inbound-email`.
-3. Set server env vars (never `VITE_` except the displayed address):
+3. Set server env vars (never `VITE_` except the displayed address). The webhook
+   signature is checked on every request, including outside production, and the
+   route rejects the call when `RESEND_WEBHOOK_SECRET` is unset. Inbound mail is
+   stored only when `AQA_INGEST_USER_ID` matches a profile; otherwise it is rejected.
 
    ```env
    RESEND_API_KEY=
