@@ -27,6 +27,8 @@ const RULE: [number, number, number] = [212, 212, 212];
 
 export function salesDocumentPdfFilename(number: string): string {
   const stem = number
+    // Control characters are illegal in a file name. The class is intentional.
+    // eslint-disable-next-line no-control-regex
     .replace(/[<>:"/\\|?*\u0000-\u001f]+/g, "-")
     .replace(/\.+$/, "")
     .trim();

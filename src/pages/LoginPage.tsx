@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { useAuth } from "@/data/auth";
+import { MIN_PASSWORD_LENGTH, useAuth } from "@/data/auth";
 import { COMPANY } from "@/lib/company";
 
 export function LoginPage() {
@@ -77,9 +77,12 @@ export function LoginPage() {
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="••••••••"
                   autoComplete={mode === "signin" ? "current-password" : "new-password"}
-                  minLength={6}
+                  minLength={mode === "signup" ? MIN_PASSWORD_LENGTH : undefined}
                   required
                 />
+                {mode === "signup" && (
+                  <p className="text-xs text-muted-foreground">At least 12 characters.</p>
+                )}
               </div>
 
               {error && <p className="text-sm text-destructive">{error}</p>}

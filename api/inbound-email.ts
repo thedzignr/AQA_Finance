@@ -1,6 +1,12 @@
 import { Resend } from "resend";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { buildIngestRecords } from "../src/lib/ingestDocument";
+import {
+  UnmatchedIngestError,
+  WebhookSecretError,
+  resolveIngestUserId,
+  verifyInboundSignature,
+} from "../src/lib/inboundSecurity";
 import type { ParseInput } from "../src/lib/parsing";
 import type { WorkStream } from "../src/types/domain";
 
@@ -32,12 +38,16 @@ function admin(): SupabaseClient {
   return createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
 }
 
-async function ownerUserId() {
-  if (process.env.AQA_INGEST_USER_ID) return process.env.AQA_INGEST_USER_ID;
+async function profileIdForUser(userId: string): Promise<string | null> {
   const sb = admin();
-  const { data, error } = await sb.from("profiles").select("id").limit(1).maybeSingle();
-  if (error || !data?.id) throw new Error("No profile to attach inbound documents to");
-  return data.id as string;
+  const { data, error } = await sb.from("profiles").select("id").eq("id", userId).maybeSingle();
+  if (error) throw new Error("Could not match a profile for inbound ingest");
+  const id = data?.id;
+  return typeof id === "string" ? id : null;
+}
+
+async function ownerUserId() {
+  return resolveIngestUserId(process.env.AQA_INGEST_USER_ID, profileIdForUser);
 }
 
 function safeFileName(name: string) {
@@ -114,20 +124,17 @@ async function persist(
 }
 
 function verifyWebhook(resend: Resend, payload: string, request: Request) {
-  const secret = process.env.RESEND_WEBHOOK_SECRET;
-  const isProd = process.env.VERCEL_ENV === "production";
-  if (!secret) {
-    if (isProd) throw new Error("RESEND_WEBHOOK_SECRET is not set");
-    return;
-  }
-  resend.webhooks.verify({
+  verifyInboundSignature({
+    secret: process.env.RESEND_WEBHOOK_SECRET,
     payload,
     headers: {
       id: request.headers.get("svix-id") ?? "",
       timestamp: request.headers.get("svix-timestamp") ?? "",
       signature: request.headers.get("svix-signature") ?? "",
     },
-    webhookSecret: secret,
+    verify: (args) => {
+      resend.webhooks.verify(args);
+    },
   });
 }
 
@@ -144,7 +151,10 @@ export async function POST(request: Request) {
 
   try {
     verifyWebhook(resend, payload, request);
-  } catch {
+  } catch (e) {
+    if (e instanceof WebhookSecretError) {
+      return json({ error: "Webhook secret is not set" }, 401);
+    }
     return json({ error: "Invalid webhook signature" }, 400);
   }
 
@@ -173,6 +183,9 @@ export async function POST(request: Request) {
     const { data: streams } = await sb.from("work_streams").select("id, code").eq("user_id", userId);
     workStreams = (streams ?? []) as Pick<WorkStream, "id" | "code">[];
   } catch (e) {
+    if (e instanceof UnmatchedIngestError) {
+      return json({ error: e.message }, 422);
+    }
     return json({ error: e instanceof Error ? e.message : "Owner lookup failed" }, 500);
   }
 

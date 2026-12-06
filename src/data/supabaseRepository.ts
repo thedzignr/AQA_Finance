@@ -2,6 +2,7 @@ import {
   COMPANY_PROFILE_META_KEY,
   companyProfileFromUser,
   isMissingRelationError,
+  removeBankDetailsFromSignInProfile,
   saveCompanyProfileMeta,
 } from "@/lib/companyProfileStore";
 import { getSupabase } from "@/lib/supabase";
@@ -66,10 +67,12 @@ export class SupabaseRepository implements Repository {
     const results = (await Promise.all(
       names.map((name) => this.table(name).select("*")),
     )) as QueryResult[];
+    let companyTableMissing = false;
     names.forEach((name, i) => {
       const { data, error } = results[i];
       if (error) {
         if (name === "companyProfiles" && isMissingRelationError(error)) {
+          companyTableMissing = true;
           const fallback = companyProfileFromUser(userData.user);
           ds.companyProfiles = fallback ? [fallback] : [];
           return;
@@ -80,17 +83,33 @@ export class SupabaseRepository implements Repository {
       (ds[name] as unknown) = (data as unknown[]) ?? [];
     });
 
+    if (userData.user) {
+      try {
+        await removeBankDetailsFromSignInProfile(userData.user, async (row) => {
+          if (companyTableMissing || ds.companyProfiles.length > 0) return false;
+          const { error } = (await this.table("companyProfiles").insert(row)) as QueryResult;
+          if (error) return false;
+          ds.companyProfiles = [row];
+          return true;
+        });
+      } catch {
+        console.error("Could not clear bank details from the sign-in profile.");
+      }
+    }
+
     if (ds.companyProfiles.length === 0) {
       const fallback = companyProfileFromUser(userData.user);
       if (fallback) {
         ds.companyProfiles = [fallback];
-        void this.table("companyProfiles")
-          .insert(fallback)
-          .then(({ error }: QueryResult) => {
-            if (error && !isMissingRelationError(error)) {
-              console.error("Failed migrating company profile:", error.message);
-            }
-          });
+        if (!companyTableMissing) {
+          void this.table("companyProfiles")
+            .insert(fallback)
+            .then(({ error }: QueryResult) => {
+              if (error && !isMissingRelationError(error)) {
+                console.error("Failed migrating company profile.");
+              }
+            });
+        }
       }
     }
 
